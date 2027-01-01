@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MICROCORTE</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#47474d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <style>
 :root{--ink:#1a2604;--bg:#7ca31c}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
@@ -165,6 +170,11 @@ body{touch-action:none;-webkit-touch-callout:none;overscroll-behavior:none}
 #menu .lbtn{width:440px;height:62px;font-size:28px;border-width:2px}
 #askq{font-size:34px;margin-bottom:28px}
 #askq+#okdel{margin:0 auto}
+/* ===== CURSOR Y REPRODUCCIÓN ===== */
+#title{right:90px}
+#legend{font-size:14px}
+#head{width:3px;margin-left:-1px}
+#pl{position:absolute;top:0;bottom:0;width:2px;background:#ffb000;box-shadow:0 0 6px #ffb000;pointer-events:none;visibility:hidden}
 </style>
 </head>
 <body>
@@ -178,8 +188,8 @@ body{touch-action:none;-webkit-touch-callout:none;overscroll-behavior:none}
     <div class="view on" id="empty"><canvas id="intro" width="1200" height="420" aria-hidden="true"></canvas><div class="msg">EL CORTE</div></div>
     <div class="view" id="edit">
       <div id="legend">→ ← / SHIFT + → ←</div>
-      <div id="title"><b>MICROCORTE</b><button class="lbtn" id="play" aria-label="Reproducir">▶</button><button class="lbtn" id="stop" aria-label="Detener">■</button><button class="lbtn" id="tab">TAB</button></div>
-      <div id="bar"><canvas id="wave" width="1500" height="300"></canvas><div class="shade" id="sl"></div><div class="shade" id="sr"></div><div class="cur" id="cl"></div><div class="cur" id="cr"></div><div id="head"></div></div>
+      <div id="title"><button class="lbtn" id="start" aria-label="Reproducir desde el inicio">⏮&#xFE0E;</button><b>MICROCORTE</b><button class="lbtn" id="play" aria-label="Reproducir">▶</button><button class="lbtn" id="stop" aria-label="Detener">■</button><button class="lbtn" id="tab">TAB</button></div>
+      <div id="bar"><canvas id="wave" width="1500" height="300"></canvas><div class="shade" id="sl"></div><div class="shade" id="sr"></div><div class="cur" id="cl"></div><div class="cur" id="cr"></div><div id="head"></div><div id="pl"></div></div>
       <div id="zoom"><button class="lbtn" id="zout">−</button><button class="lbtn" id="zin">+</button><span id="zl">x1</span></div>
       <div id="time"></div>
       <button class="lbtn" id="ok">CONFIRMAR</button>
@@ -269,7 +279,7 @@ function hitPad(i) {
 }
 function source(b) { const s = audio().createBufferSource(); s.buffer = b; s.connect(master); return s; }
 function stopPad(i) { if (voices[i]) { const s = voices[i]; voices[i] = null; s.stop(); paintPads(); } }
-function stopPreview() { if (prev) { const p = prev; prev = null; p.stop(); } render(); }
+function stopPreview() { if (prev) { const p = prev; prev = null; p.stop(); } playPos = null; render(); }
 function stopAll() { stopPreview(); voices.forEach((_, i) => stopPad(i)); }
 
 /* ---------- pantallas ---------- */
@@ -363,7 +373,9 @@ function draw(f0, f1) {
     g.fillRect(x, H/2 - hi*amp, 1, Math.max(1, (hi - lo) * amp));
   }
 }
-const playFrom = () => headPos == null ? ini : headPos;
+let playPos = null, fling = 0;
+const playFrom = () => headPos == null ? ini : clamp(headPos, ini, fin);
+const stopFling = () => { cancelAnimationFrame(fling); fling = 0; };
 function visible() {
   const span = dur / zoom;
   const center = follow ? playFrom() : (sel === 'fin' ? fin : ini);
@@ -371,12 +383,13 @@ function visible() {
   return { vs, span };
 }
 const clock = ms => [Math.floor(ms/60000), Math.floor(ms/1000) % 60].map(n => String(n).padStart(2,'0')).join(':') + ':' + String(ms % 1000).padStart(3,'0');
-function render(live) {
+function render() {
   if (!buf || mode !== 'edit') return;
   const { vs, span } = visible(), pc = ms => (ms - vs) / span * 100;
   draw(vs/dur, (vs+span)/dur);
   const put = (id, ms) => { const x = pc(ms); $(id).style.left = x + '%'; $(id).style.visibility = x >= 0 && x <= 100 ? 'visible' : 'hidden'; };
-  put('cl', ini); put('cr', fin); put('head', live != null ? live : playFrom());
+  put('cl', ini); put('cr', fin); put('head', playFrom());
+  if (playPos != null) put('pl', playPos); else $('pl').style.visibility = 'hidden';
   $('sl').style.cssText = 'left:0;width:' + clamp(pc(ini), 0, 100) + '%';
   $('sr').style.cssText = 'left:' + clamp(pc(fin), 0, 100) + '%;right:0';
   $('cl').classList.toggle('sel', sel === 'ini');
@@ -410,16 +423,18 @@ function slice(from, to) {
   }
   return out;
 }
-function preview() {
+// reproduce desde "start" sin mover el cursor
+function playAt(start) {
   if (mode !== 'edit') return;
   stopPreview();
-  const from = Math.min(playFrom(), dur - 1), to = from < fin ? fin : dur;
-  const s = source(slice(from, to)), t0 = ac.currentTime;
+  const from = clamp(start, 0, fin - 1);
+  const s = source(slice(from, fin)), t0 = ac.currentTime;
   prev = s;
-  s.onended = () => { if (prev === s) { prev = null; render(); } };
+  s.onended = () => { if (prev === s) { prev = null; playPos = null; render(); } };
   s.start();
-  (function tick() { if (prev !== s) return; render(Math.min(to, from + (ac.currentTime - t0) * 1000)); requestAnimationFrame(tick); })();
+  (function tick() { if (prev !== s) return; playPos = Math.min(fin, from + (ac.currentTime - t0) * 1000); render(); requestAnimationFrame(tick); })();
 }
+const preview = () => playAt(playFrom());
 function confirmCut() {
   if (mode !== 'edit') return;
   stopAll();
@@ -429,11 +444,11 @@ function confirmCut() {
 
 /* ---------- controles ---------- */
 function move(dir, step, shift) {
-  frozen = null;
-  if (shift) { follow = true; headPos = clamp(playFrom() + dir * step, 0, dur); }
+  stopFling(); frozen = null;
+  if (shift) { follow = true; headPos = clamp(playFrom() + dir * step, ini, fin); }
   else {
     follow = false;
-    if (sel === 'ini') { ini = clamp(ini + dir * step, 0, fin - 1); headPos = null; }
+    if (sel === 'ini') ini = clamp(ini + dir * step, 0, fin - 1);
     else fin = clamp(fin + dir * step, ini + 1, dur);
   }
   render();
@@ -441,9 +456,11 @@ function move(dir, step, shift) {
 function setZoom(d) {
   const z = ZOOMS[clamp(ZOOMS.indexOf(zoom) + d, 0, ZOOMS.length - 1)];
   if (d > 0 && dur / z < 20) return;
-  zoom = z; frozen = null; render();
+  stopFling();
+  const center = frozen == null ? null : frozen + dur / zoom / 2;
+  zoom = z; frozen = center == null ? null : clamp(center - dur / z / 2, 0, dur - dur / z); render();
 }
-function toggleSel() { sel = sel === 'ini' ? 'fin' : 'ini'; frozen = null; follow = false; render(); }
+function toggleSel() { stopFling(); sel = sel === 'ini' ? 'fin' : 'ini'; frozen = null; follow = false; render(); }
 
 let held = null, heldT = 0, rep = null;
 const stopRepeat = () => { clearInterval(rep); held = null; };
@@ -477,27 +494,73 @@ addEventListener('keydown', e => {
 
 $('bar').addEventListener('pointerdown', e => {
   e.preventDefault();
+  const wasFling = !!fling;
+  stopFling();
   const bar = $('bar'), { vs, span } = visible(), r = bar.getBoundingClientRect();
   const pos = ev => rot ? ev.clientY : ev.clientX, x0 = rot ? r.top : r.left, len = rot ? r.height : r.width;
   const px = ms => x0 + (ms - vs) / span * len;
-  const di = Math.abs(pos(e) - px(ini)), df = Math.abs(pos(e) - px(fin));
-  let which = null;
-  if (Math.min(di, df) <= (e.pointerType === 'mouse' ? 9 : 26)) which = di < df || (di === df && sel === 'ini') ? 'ini' : 'fin';
-  frozen = vs;
-  const apply = ev => {
-    const ms = clamp(Math.round(vs + (pos(ev) - x0) / len * span), 0, dur);
-    if (which === 'ini') { ini = clamp(ms, 0, fin - 1); sel = 'ini'; headPos = null; }
-    else if (which === 'fin') { fin = clamp(ms, ini + 1, dur); sel = 'fin'; }
-    else headPos = ms;
+  const touch = e.pointerType !== 'mouse', down = pos(e);
+  const di = Math.abs(down - px(ini)), df = Math.abs(down - px(fin));
+  let what = null, hold = null, trail = [{ x: down, t: e.timeStamp }];
+  if (Math.min(di, df) <= (touch ? 22 : 8)) what = di < df || (di === df && sel === 'ini') ? 'ini' : 'fin';
+  else if (!touch || zoom === 1 || Math.abs(down - px(playFrom())) <= 26) what = 'head';
+  frozen = vs; follow = false;
+  const apply = x => {
+    const ms = clamp(Math.round(vs + (x - x0) / len * span), 0, dur);
+    if (what === 'ini') { ini = clamp(ms, 0, fin - 1); sel = 'ini'; }
+    else if (what === 'fin') { fin = clamp(ms, ini + 1, dur); sel = 'fin'; }
+    else headPos = clamp(ms, ini, fin);
     render();
   };
-  bar.setPointerCapture(e.pointerId);
-  bar.onpointermove = apply;
-  bar.onpointerup = bar.onpointercancel = () => bar.onpointermove = null;
-  apply(e);
+  const pan = x => { frozen = clamp(vs - (x - down) / len * span, 0, dur - span); render(); };
+  if (what) apply(down);
+  // con zoom y dedo: quieto = cursor, deslizar = navegar
+  else hold = setTimeout(() => { if (!what) { what = 'head'; apply(down); } }, 250);
+  try { bar.setPointerCapture(e.pointerId); } catch (err) {}
+  bar.onpointermove = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    const x = pos(ev);
+    trail.push({ x, t: ev.timeStamp });
+    trail = trail.filter(p => ev.timeStamp - p.t <= 100);
+    if (!what && Math.abs(x - down) > 8) { clearTimeout(hold); what = 'pan'; }
+    if (what === 'pan') pan(x); else if (what) apply(x);
+  };
+  bar.onpointerup = bar.onpointercancel = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    clearTimeout(hold);
+    bar.onpointermove = bar.onpointerup = bar.onpointercancel = null;
+    if (ev.type === 'pointercancel') return;
+    if (!what && !wasFling) { what = 'head'; apply(down); } // toque corto
+    if (what !== 'pan') return;
+    // inercia: desaceleración como el desplazamiento de un teléfono
+    const first = trail.find(p => ev.timeStamp - p.t <= 100);
+    let v = first && ev.timeStamp > first.t ? clamp((pos(ev) - first.x) / (ev.timeStamp - first.t), -6, 6) : 0;
+    if (Math.abs(v) < 0.15) return;
+    let last = performance.now();
+    const glide = now => {
+      const dt = Math.max(0, Math.min(40, now - last)); last = now;
+      frozen = clamp(frozen - v * dt / len * span, 0, dur - span);
+      v *= Math.exp(-dt / 325);
+      render();
+      fling = Math.abs(v) > 0.02 && frozen > 0 && frozen < dur - span && mode === 'edit' ? requestAnimationFrame(glide) : 0;
+    };
+    fling = requestAnimationFrame(glide);
+  };
 });
 
+// escritorio: deslizar con dos dedos en el trackpad (la inercia la pone el sistema)
+$('bar').addEventListener('wheel', e => {
+  e.preventDefault(); // evita que el navegador vuelva a la página anterior
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || zoom === 1) return;
+  stopFling(); follow = false;
+  const { vs, span } = visible();
+  const px = e.deltaX * (e.deltaMode === 1 ? 16 : 1);
+  frozen = clamp(vs + px / $('bar').getBoundingClientRect().width * span, 0, dur - span);
+  render();
+}, { passive: false });
+
 $('play').onclick = preview;
+$('start').onclick = () => playAt(ini);
 $('stop').onclick = stopAll;
 $('tab').onclick = toggleSel;
 $('zin').onclick = () => setZoom(1);
@@ -679,13 +742,15 @@ function fit() {
   const x0 = port ? [6, 199, 391, 584] : [148, 274, 400, 526, 667, 793, 919, 1045];
   pads.forEach((p, i) => { p.style.left = x0[i % x0.length] + 'px'; p.style.top = port ? (i < 4 ? '935px' : '1060px') : '588px'; });
 }
-if (matchMedia('(pointer: coarse)').matches) $('tab').classList.add('hide'), $('tab').style.display = 'none';
 addEventListener('resize', fit);
 addEventListener('orientationchange', () => setTimeout(fit, 300));
 if (window.visualViewport) visualViewport.addEventListener('resize', fit);
 // iPhone: que suene aunque esté el interruptor de silencio
 if (navigator.audioSession) navigator.audioSession.type = 'playback';
 fit();
+
+/* ---------- instalar como app (solo si está publicado en internet) ---------- */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
 </html>
