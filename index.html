@@ -364,6 +364,7 @@ function draw(f0, f1) {
   g.clearRect(0, 0, W, H); g.fillStyle = '#1a2604';
   for (let x = 0; x < W; x++) {
     const a = Math.floor(s0 + x * sp / W), b = Math.max(a + 1, Math.floor(s0 + (x+1) * sp / W));
+    if (a < 0 || a >= buf.length) continue; // fuera del audio: vacío
     let lo = 0, hi = 0;
     if (b - a >= 128) {
       for (let j = Math.ceil(a/64); j < Math.min(p.mn.length, Math.floor(b/64)); j++) { lo = Math.min(lo, p.mn[j]); hi = Math.max(hi, p.mx[j]); }
@@ -376,10 +377,11 @@ function draw(f0, f1) {
 let fling = 0, playPos = null; // playPos: por dónde va el sonido
 const playFrom = () => headPos == null ? ini : clamp(headPos, ini, fin);
 const stopFling = () => { cancelAnimationFrame(fling); fling = 0; };
+const within = (vs, span) => { const m = zoom === 1 ? 0 : span / 2; return clamp(vs, -m, dur - span + m); };
 function visible() {
   const span = dur / zoom;
   const center = follow ? playFrom() : (sel === 'fin' ? fin : ini);
-  const vs = clamp(frozen != null ? frozen : center - span/2, 0, dur - span);
+  const vs = within(frozen != null ? frozen : center - span/2, span);
   return { vs, span };
 }
 const clock = ms => [Math.floor(ms/60000), Math.floor(ms/1000) % 60].map(n => String(n).padStart(2,'0')).join(':') + ':' + String(ms % 1000).padStart(3,'0');
@@ -457,8 +459,7 @@ function setZoom(d) {
   const z = ZOOMS[clamp(ZOOMS.indexOf(zoom) + d, 0, ZOOMS.length - 1)];
   if (d > 0 && dur / z < 20) return;
   stopFling();
-  const center = frozen == null ? null : frozen + dur / zoom / 2;
-  zoom = z; frozen = center == null ? null : clamp(center - dur / z / 2, 0, dur - dur / z); render();
+  zoom = z; follow = false; frozen = null; render();
 }
 function toggleSel() { stopFling(); sel = sel === 'ini' ? 'fin' : 'ini'; frozen = null; follow = false; render(); }
 
@@ -512,7 +513,7 @@ $('bar').addEventListener('pointerdown', e => {
     else { if (prev) stopPreview(); headPos = clamp(ms, ini, fin); }
     render();
   };
-  const pan = x => { frozen = clamp(vs - (x - down) / len * span, 0, dur - span); render(); };
+  const pan = x => { frozen = within(vs - (x - down) / len * span, span); render(); };
   if (what) apply(down);
   // con zoom y dedo: quieto = cursor, deslizar = navegar
   else hold = setTimeout(() => { if (!what) { what = 'head'; apply(down); } }, 250);
@@ -539,10 +540,11 @@ $('bar').addEventListener('pointerdown', e => {
     let last = performance.now();
     const glide = now => {
       const dt = Math.max(0, Math.min(40, now - last)); last = now;
-      frozen = clamp(frozen - v * dt / len * span, 0, dur - span);
+      const before = frozen;
+      frozen = within(frozen - v * dt / len * span, span);
       v *= Math.exp(-dt / 325);
       render();
-      fling = Math.abs(v) > 0.02 && frozen > 0 && frozen < dur - span && mode === 'edit' ? requestAnimationFrame(glide) : 0;
+      fling = Math.abs(v) > 0.02 && frozen !== before && mode === 'edit' ? requestAnimationFrame(glide) : 0;
     };
     fling = requestAnimationFrame(glide);
   };
@@ -555,7 +557,7 @@ $('bar').addEventListener('wheel', e => {
   stopFling(); follow = false;
   const { vs, span } = visible();
   const px = e.deltaX * (e.deltaMode === 1 ? 16 : 1);
-  frozen = clamp(vs + px / $('bar').getBoundingClientRect().width * span, 0, dur - span);
+  frozen = within(vs + px / $('bar').getBoundingClientRect().width * span, span);
   render();
 }, { passive: false });
 
