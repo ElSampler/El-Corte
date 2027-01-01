@@ -3,7 +3,7 @@
   "short_name": "EL CORTE",
   "start_url": "./index.html",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
   "orientation": "landscape",
   "background_color": "#c3c2bc",
   "theme_color": "#47474d",

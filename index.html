@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#47474d">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
 :root{--ink:#1a2604;--bg:#7ca31c}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
@@ -174,7 +175,6 @@ body{touch-action:none;-webkit-touch-callout:none;overscroll-behavior:none}
 #title{right:90px}
 #legend{font-size:14px}
 #head{width:3px;margin-left:-1px}
-#pl{position:absolute;top:0;bottom:0;width:2px;background:#ffb000;box-shadow:0 0 6px #ffb000;pointer-events:none;visibility:hidden}
 </style>
 </head>
 <body>
@@ -189,7 +189,7 @@ body{touch-action:none;-webkit-touch-callout:none;overscroll-behavior:none}
     <div class="view" id="edit">
       <div id="legend">→ ← / SHIFT + → ←</div>
       <div id="title"><button class="lbtn" id="start" aria-label="Reproducir desde el inicio">⏮&#xFE0E;</button><b>MICROCORTE</b><button class="lbtn" id="play" aria-label="Reproducir">▶</button><button class="lbtn" id="stop" aria-label="Detener">■</button><button class="lbtn" id="tab">TAB</button></div>
-      <div id="bar"><canvas id="wave" width="1500" height="300"></canvas><div class="shade" id="sl"></div><div class="shade" id="sr"></div><div class="cur" id="cl"></div><div class="cur" id="cr"></div><div id="head"></div><div id="pl"></div></div>
+      <div id="bar"><canvas id="wave" width="1500" height="300"></canvas><div class="shade" id="sl"></div><div class="shade" id="sr"></div><div class="cur" id="cl"></div><div class="cur" id="cr"></div><div id="head"></div></div>
       <div id="zoom"><button class="lbtn" id="zout">−</button><button class="lbtn" id="zin">+</button><span id="zl">x1</span></div>
       <div id="time"></div>
       <button class="lbtn" id="ok">CONFIRMAR</button>
@@ -373,7 +373,7 @@ function draw(f0, f1) {
     g.fillRect(x, H/2 - hi*amp, 1, Math.max(1, (hi - lo) * amp));
   }
 }
-let playPos = null, fling = 0;
+let fling = 0, playPos = null; // playPos: por dónde va el sonido
 const playFrom = () => headPos == null ? ini : clamp(headPos, ini, fin);
 const stopFling = () => { cancelAnimationFrame(fling); fling = 0; };
 function visible() {
@@ -388,8 +388,7 @@ function render() {
   const { vs, span } = visible(), pc = ms => (ms - vs) / span * 100;
   draw(vs/dur, (vs+span)/dur);
   const put = (id, ms) => { const x = pc(ms); $(id).style.left = x + '%'; $(id).style.visibility = x >= 0 && x <= 100 ? 'visible' : 'hidden'; };
-  put('cl', ini); put('cr', fin); put('head', playFrom());
-  if (playPos != null) put('pl', playPos); else $('pl').style.visibility = 'hidden';
+  put('cl', ini); put('cr', fin); put('head', playPos != null ? playPos : playFrom());
   $('sl').style.cssText = 'left:0;width:' + clamp(pc(ini), 0, 100) + '%';
   $('sr').style.cssText = 'left:' + clamp(pc(fin), 0, 100) + '%;right:0';
   $('cl').classList.toggle('sel', sel === 'ini');
@@ -432,6 +431,7 @@ function playAt(start) {
   prev = s;
   s.onended = () => { if (prev === s) { prev = null; playPos = null; render(); } };
   s.start();
+  // el cursor blanco avanza junto con el sonido
   (function tick() { if (prev !== s) return; playPos = Math.min(fin, from + (ac.currentTime - t0) * 1000); render(); requestAnimationFrame(tick); })();
 }
 const preview = () => playAt(playFrom());
@@ -445,7 +445,7 @@ function confirmCut() {
 /* ---------- controles ---------- */
 function move(dir, step, shift) {
   stopFling(); frozen = null;
-  if (shift) { follow = true; headPos = clamp(playFrom() + dir * step, ini, fin); }
+  if (shift) { if (prev) stopPreview(); follow = true; headPos = clamp(playFrom() + dir * step, ini, fin); }
   else {
     follow = false;
     if (sel === 'ini') ini = clamp(ini + dir * step, 0, fin - 1);
@@ -509,7 +509,7 @@ $('bar').addEventListener('pointerdown', e => {
     const ms = clamp(Math.round(vs + (x - x0) / len * span), 0, dur);
     if (what === 'ini') { ini = clamp(ms, 0, fin - 1); sel = 'ini'; }
     else if (what === 'fin') { fin = clamp(ms, ini + 1, dur); sel = 'fin'; }
-    else headPos = clamp(ms, ini, fin);
+    else { if (prev) stopPreview(); headPos = clamp(ms, ini, fin); }
     render();
   };
   const pan = x => { frozen = clamp(vs - (x - down) / len * span, 0, dur - span); render(); };
@@ -560,7 +560,7 @@ $('bar').addEventListener('wheel', e => {
 }, { passive: false });
 
 $('play').onclick = preview;
-$('start').onclick = () => playAt(ini);
+$('start').onclick = () => { follow = false; headPos = ini; playAt(ini); };
 $('stop').onclick = stopAll;
 $('tab').onclick = toggleSel;
 $('zin').onclick = () => setZoom(1);
@@ -748,6 +748,18 @@ if (window.visualViewport) visualViewport.addEventListener('resize', fit);
 // iPhone: que suene aunque esté el interruptor de silencio
 if (navigator.audioSession) navigator.audioSession.type = 'playback';
 fit();
+
+/* ---------- pantalla completa al usarla como app ---------- */
+// el navegador solo la permite después de un toque o un clic
+addEventListener('pointerup', e => {
+  const app = matchMedia('(display-mode: standalone), (display-mode: minimal-ui)').matches;
+  const root = document.documentElement;
+  if (!app || document.fullscreenElement || !root.requestFullscreen) return;
+  if (e.target.closest('#load')) return; // CARGAR necesita ese toque para abrir los archivos
+  root.requestFullscreen({ navigationUI: 'hide' })
+    .then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape'))
+    .catch(() => {});
+}, true);
 
 /* ---------- instalar como app (solo si está publicado en internet) ---------- */
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
